@@ -35,9 +35,6 @@ def download_torrent(source, target, stop, report):
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
     port = free_port()
-    peer_port = free_port()
-    while peer_port == port:
-        peer_port = free_port()
     secret = secrets.token_hex(24)
     opener = build_opener(ProxyHandler({}))
 
@@ -55,8 +52,11 @@ def download_torrent(source, target, stop, report):
     args = [
         engine_path(), "--no-conf", "--enable-rpc", "--rpc-listen-all=false",
         f"--rpc-listen-port={port}", f"--rpc-secret={secret}",
-        f"--listen-port={peer_port}", f"--dht-listen-port={peer_port}",
-        f"--dht-file-path={Path(source).with_suffix('.dht')}",
+        "--listen-port=6881-6999", "--dht-listen-port=6881-6999",
+        "--enable-dht=true", "--enable-peer-exchange=true",
+        "--dht-entry-point=router.bittorrent.com:6881",
+        "--bt-tracker-connect-timeout=15", "--bt-tracker-timeout=20",
+        f"--dht-file-path={target / '.routing.dht'}",
         "--enable-dht6=false", "--seed-time=0", "--continue=true",
         "--check-integrity=true", "--allow-overwrite=false", "--auto-file-renaming=false",
         "--max-download-limit=0", "--file-allocation=none", "--auto-save-interval=1",
@@ -66,7 +66,8 @@ def download_torrent(source, target, stop, report):
                                stderr=subprocess.DEVNULL,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     connected = False
-    keys = ["status", "totalLength", "completedLength", "downloadSpeed", "errorMessage"]
+    keys = ["status", "totalLength", "completedLength", "downloadSpeed", "errorMessage",
+            "connections", "numSeeders", "verifiedLength", "verifyIntegrityPending"]
     try:
         deadline = time.monotonic() + 10
         while not stop.is_set():
@@ -86,7 +87,19 @@ def download_torrent(source, target, stop, report):
             jobs = active or rpc("tellWaiting", 0, 1, keys) or rpc("tellStopped", 0, 1, keys)
             if jobs:
                 job = jobs[0]
-                report(int(job["completedLength"]), int(job["totalLength"]), int(job["downloadSpeed"]))
+                speed = int(job["downloadSpeed"])
+                peers = int(job.get("connections", "0"))
+                seeders = int(job.get("numSeeders", "0"))
+                if "verifiedLength" in job or job.get("verifyIntegrityPending") == "true":
+                    status = "校验文件"
+                elif speed:
+                    status = "下载中"
+                elif peers:
+                    status = "等待传输"
+                else:
+                    status = "寻找节点"
+                report(int(job["completedLength"]), int(job["totalLength"]), speed,
+                       status, f"连接 {peers} · 做种 {seeders}")
                 if job["status"] == "complete":
                     return
                 if job["status"] in {"error", "removed"}:

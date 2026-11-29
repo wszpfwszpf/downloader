@@ -1,10 +1,15 @@
 """Verify actual BT payload transfer using a deterministic local web seed."""
 from hashlib import sha1
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
 import functools
+import socket
+import subprocess
+import struct
+
+from torrent import engine_path
 
 from torrent import download_torrent
 
@@ -47,5 +52,53 @@ def main():
                 server.shutdown()
 
 
+def check_peer():
+    payload = b"Local peer BitTorrent check." * 500
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    class Tracker(BaseHTTPRequestHandler):
+        def do_GET(self):
+            peer = socket.inet_aton("127.0.0.1") + struct.pack("!H", port)
+            data = bencode({b"interval": 30, b"peers": peer})
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Tracker) as server:
+        root = Path(folder)
+        seed = root / "seed"
+        seed.mkdir()
+        (seed / "peer.bin").write_bytes(payload)
+        source = root / "peer.torrent"
+        source.write_bytes(bencode({
+            b"announce": f"http://127.0.0.1:{server.server_port}/announce".encode(),
+            b"info": {b"length": len(payload), b"name": b"peer.bin", b"piece length": 16384,
+                      b"pieces": sha1(payload).digest(), b"private": 1},
+        }))
+        Thread(target=server.serve_forever, daemon=True).start()
+        seeder = subprocess.Popen([
+            engine_path(), "--no-conf", f"--listen-port={port}",
+            "--enable-dht=false", "--enable-dht6=false", "--check-integrity=true",
+            "--seed-time=3", f"--dir={seed}", f"--torrent-file={source}",
+        ])
+        stop = Event()
+        timeout = Timer(45, stop.set)
+        timeout.start()
+        try:
+            dest = root / "download"
+            download_torrent(source, dest, stop, lambda *_: None)
+            assert (dest / "peer.bin").read_bytes() == payload
+            print("BitTorrent payload received from a local peer via Tracker")
+        finally:
+            timeout.cancel()
+            seeder.terminate()
+            seeder.wait()
+            server.shutdown()
+
+
 if __name__ == "__main__":
     main()
+    check_peer()

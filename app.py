@@ -35,6 +35,8 @@ class Meter:
         self.received = self.interval_bytes = 0
         self.total = -1
         self.speed = None
+        self.activity = ""
+        self.peers = ""
 
     def update(self, count, total, *, existing=False):
         with self.lock:
@@ -45,13 +47,15 @@ class Meter:
             if not existing:
                 self.interval_bytes += count
 
-    def report_torrent(self, received, total, speed):
+    def report_torrent(self, received, total, speed, activity, peers):
         with self.lock:
             self.received, self.total, self.speed = received, total, speed
+            self.activity, self.peers = activity, peers
 
     def snapshot(self):
         with self.lock:
-            result = self.received, self.total, self.interval_bytes, self.speed
+            result = (self.received, self.total, self.interval_bytes, self.speed,
+                      self.activity, self.peers)
             self.interval_bytes = 0
             return result
 
@@ -93,9 +97,9 @@ class App:
         ttk.Button(toolbar, text="查看详情", command=self.details).pack(side="left", padx=3)
         table = ttk.Frame(panel)
         table.grid(row=3, column=0, columnspan=3, sticky="nsew")
-        columns = ("文件名", "状态", "进度", "下载速度")
+        columns = ("文件名", "状态", "进度", "下载速度", "BT 节点")
         self.tree = ttk.Treeview(table, columns=columns, show="headings", selectmode="browse")
-        for column, width in zip(columns, (300, 100, 180, 125)):
+        for column, width in zip(columns, (270, 100, 170, 110, 135)):
             self.tree.heading(column, text=column)
             self.tree.column(column, width=width, minwidth=75, stretch=column == "文件名")
         scroll = ttk.Scrollbar(table, command=self.tree.yview)
@@ -136,9 +140,9 @@ class App:
         self.render(row)
         return row
 
-    def render(self, row, progress="", speed=""):
+    def render(self, row, progress="", speed="", activity="", peers=""):
         job = self.jobs[row]
-        self.tree.item(row, values=(job.get("name", Path(job["target"]).name), job["status"], progress, speed))
+        self.tree.item(row, values=(job.get("name", Path(job["target"]).name), activity if job["status"] == "下载中" and activity else job["status"], progress, speed, peers))
 
     def choose_dir(self):
         selected = filedialog.askdirectory(initialdir=self.directory.get())
@@ -279,13 +283,13 @@ class App:
         interval = now - self.last_refresh
         self.last_refresh = now
         for row, (_, meter) in self.running.items():
-            received, total, delta, speed = meter.snapshot()
+            received, total, delta, speed, activity, peers = meter.snapshot()
             progress = size_text(received)
             if total > 0:
                 progress = f"{received / total:.1%} · {progress}"
             if speed is None:
                 speed = delta / max(0.01, interval)
-            self.render(row, progress, size_text(speed) + "/s")
+            self.render(row, progress, size_text(speed) + "/s", activity, peers)
         self.schedule()
         self.root.after(500, self.tick)
 

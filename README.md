@@ -1,4 +1,4 @@
-# 直链下载器 v0.2
+# 直链下载器 v0.3
 
 Windows x64 绿色版从仓库 Actions 的 “Windows Portable EXE” 构建下载。
 解压后把 `DirectDownloader.exe` 放在可写目录，双击运行。无需安装 Python。
@@ -26,3 +26,7 @@ Windows x64 绿色版从仓库 Actions 的 “Windows Portable EXE” 构建下�
 任务数据目录即可继续未完成的任务。BT 速度取决于可用节点和种子完整性。
 支持传统 BitTorrent v1 种子。任务完成后自动停止上传。绿色版内置
 aria2，源码运行时需让 aria2c 可从 PATH 找到。
+
+BT 任务显示当前连接数及已连接的做种节点数。长时间显示“寻找节点”
+且连接为 0 时，可用一个在维护的公共发行版种子对照排查。私有种子遵循
+种子的 Tracker 规则，aria2 不会为它启用 DHT 或 PEX。
