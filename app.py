@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.parse import unquote, urlsplit
 
 from engine import Paused, download
+from torrent import download_torrent
 
 
 if getattr(sys, "frozen", False):
@@ -32,6 +34,7 @@ class Meter:
         self.lock = Lock()
         self.received = self.interval_bytes = 0
         self.total = -1
+        self.speed = None
 
     def update(self, count, total, *, existing=False):
         with self.lock:
@@ -42,9 +45,13 @@ class Meter:
             if not existing:
                 self.interval_bytes += count
 
+    def report_torrent(self, received, total, speed):
+        with self.lock:
+            self.received, self.total, self.speed = received, total, speed
+
     def snapshot(self):
         with self.lock:
-            result = self.received, self.total, self.interval_bytes
+            result = self.received, self.total, self.interval_bytes, self.speed
             self.interval_bytes = 0
             return result
 
@@ -57,7 +64,7 @@ class App:
         self.events = SimpleQueue()
         self.closing = False
         self.last_refresh = time.monotonic()
-        root.title("直链下载器")
+        root.title("下载器 · HTTP / BT")
         root.geometry("960x440")
         root.minsize(690, 300)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -80,6 +87,7 @@ class App:
         self.connections = tk.StringVar(value="4")
         ttk.Combobox(toolbar, textvariable=self.connections, state="readonly", width=4,
                      values=list(range(1, 9))).pack(side="left", padx=(6, 16))
+        ttk.Button(toolbar, text="打开种子…", command=self.add_torrent).pack(side="left", padx=3)
         ttk.Button(toolbar, text="暂停", command=self.pause_selected).pack(side="left", padx=3)
         ttk.Button(toolbar, text="继续 / 重试", command=self.resume_selected).pack(side="left", padx=3)
         ttk.Button(toolbar, text="查看详情", command=self.details).pack(side="left", padx=3)
@@ -130,7 +138,7 @@ class App:
 
     def render(self, row, progress="", speed=""):
         job = self.jobs[row]
-        self.tree.item(row, values=(Path(job["target"]).name, job["status"], progress, speed))
+        self.tree.item(row, values=(job.get("name", Path(job["target"]).name), job["status"], progress, speed))
 
     def choose_dir(self):
         selected = filedialog.askdirectory(initialdir=self.directory.get())
@@ -165,6 +173,43 @@ class App:
         self.save()
         self.schedule()
 
+    def add_torrent(self):
+        if self.closing:
+            return
+        source = filedialog.askopenfilename(filetypes=[("BitTorrent 种子", "*.torrent")])
+        if not source:
+            return
+        try:
+            with Path(source).open("rb") as handle:
+                data = handle.read(16 * 1024 * 1024 + 1)
+            if len(data) > 16 * 1024 * 1024 or not data.startswith(b"d"):
+                raise ValueError("种子格式无效，或文件超过 16 MiB。")
+            directory = filedialog.askdirectory(initialdir=self.directory.get(),
+                                                title="选择种子下载位置")
+            if not directory:
+                return
+            name = Path(source).stem
+            digest = hashlib.sha256(data).hexdigest()
+            target = Path(directory).resolve() / f"BT-{digest[:20]}"
+            if any(j["target"] == str(target) for j in self.jobs.values()):
+                raise ValueError("该种子已添加到此位置，请在列表中选择已有任务。")
+            cache = STATE / "torrents"
+            cache.mkdir(exist_ok=True)
+            stored = cache / f"{digest}.torrent"
+            if not stored.exists():
+                pending = stored.with_suffix(".tmp")
+                pending.write_bytes(data)
+                pending.replace(stored)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("无法添加种子", str(exc))
+            return
+        self.directory.set(directory)
+        row = self.insert(dict(kind="torrent", source=stored.name, target=str(target),
+                               name=name, status="等待中", error=""))
+        self.tree.selection_set(row)
+        self.save()
+        self.schedule()
+
     def schedule(self):
         if self.closing:
             return
@@ -179,7 +224,11 @@ class App:
 
     def worker(self, row, job, stop, meter):
         try:
-            download(job["url"], job["target"], job["connections"], stop, meter.update)
+            if job.get("kind") == "torrent":
+                source = STATE / "torrents" / job["source"]
+                download_torrent(source, job["target"], stop, meter.report_torrent)
+            else:
+                download(job["url"], job["target"], job["connections"], stop, meter.update)
         except Paused:
             self.events.put((row, "暂停", ""))
         except Exception as exc:
@@ -230,11 +279,13 @@ class App:
         interval = now - self.last_refresh
         self.last_refresh = now
         for row, (_, meter) in self.running.items():
-            received, total, delta = meter.snapshot()
+            received, total, delta, speed = meter.snapshot()
             progress = size_text(received)
             if total > 0:
                 progress = f"{received / total:.1%} · {progress}"
-            self.render(row, progress, size_text(delta / max(0.01, interval)) + "/s")
+            if speed is None:
+                speed = delta / max(0.01, interval)
+            self.render(row, progress, size_text(speed) + "/s")
         self.schedule()
         self.root.after(500, self.tick)
 

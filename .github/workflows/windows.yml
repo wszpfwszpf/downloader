@@ -18,12 +18,39 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
+      - name: Get official aria2 distribution
+        shell: pwsh
+        run: |
+          $name = 'aria2-1.37.0-win-64bit-build1'
+          Invoke-WebRequest "https://github.com/aria2/aria2/releases/download/release-1.37.0/$name.zip" -OutFile "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash
+          if ($hash -ne '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288') {
+            throw 'aria2 archive SHA-256 mismatch'
+          }
+          Expand-Archive "$name.zip" -DestinationPath vendor
+          Move-Item "vendor/$name" vendor/aria2
+          & vendor/aria2/aria2c.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'aria2 failed to launch' }
+      - name: Verify torrent download
+        shell: pwsh
+        run: |
+          $env:PATH = "$pwd/vendor/aria2;$env:PATH"
+          $env:PYTHONPATH = "$pwd"
+          python .github/scripts/check_torrent.py
       - name: Build standalone GUI
         run: |
           python -m pip install pyinstaller==6.16.0
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name DirectDownloader app.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --add-data "vendor/aria2:aria2" --name DirectDownloader app.py
+      - name: Add aria2 license and source reference
+        shell: pwsh
+        run: |
+          Copy-Item THIRD-PARTY.md dist/
+          Copy-Item vendor/aria2/COPYING dist/aria2-COPYING.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: DirectDownloader-Windows-x64
-          path: dist/DirectDownloader.exe
+          name: DirectDownloader-BT-Windows-x64
+          path: |
+            dist/DirectDownloader.exe
+            dist/THIRD-PARTY.md
+            dist/aria2-COPYING.txt
           if-no-files-found: error
