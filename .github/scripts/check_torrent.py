@@ -8,6 +8,7 @@ import functools
 import socket
 import subprocess
 import struct
+from urllib.parse import urlsplit
 
 from torrent import engine_path
 
@@ -52,14 +53,18 @@ def main():
                 server.shutdown()
 
 
-def check_peer():
+def check_peer(proxy_enabled=False):
     payload = b"Local peer BitTorrent check." * 500
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
 
+    proxy_hits = Event()
+
     class Tracker(BaseHTTPRequestHandler):
         def do_GET(self):
+            if urlsplit(self.path).hostname == "tracker.invalid":
+                proxy_hits.set()
             peer = socket.inet_aton("127.0.0.1") + struct.pack("!H", port)
             data = bencode({b"interval": 30, b"peers": peer})
             self.send_response(200)
@@ -74,7 +79,8 @@ def check_peer():
         (seed / "peer.bin").write_bytes(payload)
         source = root / "peer.torrent"
         source.write_bytes(bencode({
-            b"announce": f"http://127.0.0.1:{server.server_port}/announce".encode(),
+            b"announce": (b"http://tracker.invalid/announce" if proxy_enabled else
+                          f"http://127.0.0.1:{server.server_port}/announce".encode()),
             b"info": {b"length": len(payload), b"name": b"peer.bin", b"piece length": 16384,
                       b"pieces": sha1(payload).digest(), b"private": 1},
         }))
@@ -83,13 +89,17 @@ def check_peer():
             engine_path(), "--no-conf", f"--listen-port={port}",
             "--enable-dht=false", "--enable-dht6=false", "--check-integrity=true",
             "--seed-time=3", f"--dir={seed}", f"--torrent-file={source}",
+            *([f"--http-proxy=http://127.0.0.1:{server.server_port}"] if proxy_enabled else []),
         ])
         stop = Event()
         timeout = Timer(45, stop.set)
         timeout.start()
         try:
             dest = root / "download"
-            download_torrent(source, dest, stop, lambda *_: None)
+            proxy = f"http://127.0.0.1:{server.server_port}" if proxy_enabled else ""
+            download_torrent(source, dest, stop, lambda *_: None, proxy)
+            if proxy_enabled and not proxy_hits.is_set():
+                raise RuntimeError("Tracker request missed the configured proxy")
             assert (dest / "peer.bin").read_bytes() == payload
             print("BitTorrent payload received from a local peer via Tracker")
         finally:
@@ -102,3 +112,4 @@ def check_peer():
 if __name__ == "__main__":
     main()
     check_peer()
+    check_peer(proxy_enabled=True)

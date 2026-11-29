@@ -1,4 +1,4 @@
-# 直链下载器 v0.3
+# 直链下载器 v0.4
 
 Windows x64 绿色版从仓库 Actions 的 “Windows Portable EXE” 构建下载。
 解压后把 `DirectDownloader.exe` 放在可写目录，双击运行。无需安装 Python。
@@ -30,3 +30,10 @@ aria2，源码运行时需让 aria2c 可从 PATH 找到。
 BT 任务显示当前连接数及已连接的做种节点数。长时间显示“寻找节点”
 且连接为 0 时，可用一个在维护的公共发行版种子对照排查。私有种子遵循
 种子的 Tracker 规则，aria2 不会为它启用 DHT 或 PEX。
+
+## 网络设置
+
+可在主窗口选择直连或手动 HTTP 代理。手动代理填写代理软件的 HTTP 或混合端口。
+设置适用于直链、HTTP(S) Tracker 和 Web Seed。BT 节点、DHT 与 UDP Tracker
+使用系统路由，如需这些流量经代理，可在代理软件启用 TUN。直连模式下软件
+跳过系统 HTTP 代理设置，系统级路由（含 TUN）仍然有效。已运行的任务需暂停后继续。

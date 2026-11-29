@@ -9,7 +9,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class Paused(Exception):
@@ -27,8 +27,9 @@ class WebRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def request(url, **headers):
-    return build_opener(WebRedirects()).open(
+def request(url, proxy="", **headers):
+    proxies = {"http": proxy, "https": proxy} if proxy else {}
+    return build_opener(WebRedirects(), ProxyHandler(proxies)).open(
         Request(url, headers={"Accept-Encoding": "identity", **headers}), timeout=15
     )
 
@@ -56,7 +57,7 @@ def read_body(response, out, stop, on_bytes, expected):
         raise OSError("读取响应失败") from exc
 
 
-def download(url, target, connections, stop, progress):
+def download(url, target, connections, stop, progress, proxy=""):
     """Report byte deltas, totals, and bytes already on disk."""
     if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
         raise ValueError("请输入有效的 HTTP 或 HTTPS 链接")
@@ -70,12 +71,12 @@ def download(url, target, connections, stop, progress):
     merged = work / "complete"
     check_pause(stop)
     try:
-        probe = request(url, Range="bytes=0-0")
+        probe = request(url, proxy, Range="bytes=0-0")
     except HTTPError as exc:
         if exc.code != 416:
             raise
         exc.close()
-        probe = request(url)
+        probe = request(url, proxy)
     with probe:
         match = re.fullmatch(r"bytes 0-0/([1-9][0-9]*)", probe.headers.get("Content-Range", ""))
         etag = probe.headers.get("ETag", "")
@@ -92,10 +93,10 @@ def download(url, target, connections, stop, progress):
         try:
             if version is None:
                 raise RangeChanged()
-            segmented(url, version, work, merged, connections, stop, progress)
+            segmented(url, version, work, merged, connections, stop, progress, proxy)
         except RangeChanged:
             check_pause(stop)
-            with request(url) as response:
+            with request(url, proxy) as response:
                 single(response, merged, stop, progress)
     check_pause(stop)
     if os.name == "nt":
@@ -119,7 +120,7 @@ def progress_bytes(progress):
     return lambda count: progress(count, None)
 
 
-def segmented(url, version, work, merged, connections, stop, progress):
+def segmented(url, version, work, merged, connections, stop, progress, proxy):
     effective_url, total, etag = version
     count = min(connections, (total + 1048575) // 1048576)
     manifest = work / "version.json"
@@ -141,7 +142,7 @@ def segmented(url, version, work, merged, connections, stop, progress):
         offset = start + size
         if offset <= end:
             check_pause(stop)
-            with request(url, Range=f"bytes={offset}-{end}", **{"If-Range": etag}) as response:
+            with request(url, proxy, Range=f"bytes={offset}-{end}", **{"If-Range": etag}) as response:
                 if (response.status != 206 or response.geturl() != effective_url
                         or response.headers.get("ETag") != etag
                         or response.headers.get("Content-Range") != f"bytes {offset}-{end}/{total}"):

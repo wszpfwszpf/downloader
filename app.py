@@ -67,6 +67,15 @@ class App:
         self.running = {}
         self.events = SimpleQueue()
         self.closing = False
+        self.proxy = ""
+        self.proxy_address = "http://127.0.0.1:7890"
+        try:
+            network = json.loads((STATE / "network.json").read_text(encoding="utf-8"))
+            self.proxy_address = network["address"]
+            if network["enabled"]:
+                self.proxy = self.proxy_address
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         self.last_refresh = time.monotonic()
         root.title("下载器 · HTTP / BT")
         root.geometry("960x440")
@@ -95,6 +104,9 @@ class App:
         ttk.Button(toolbar, text="暂停", command=self.pause_selected).pack(side="left", padx=3)
         ttk.Button(toolbar, text="继续 / 重试", command=self.resume_selected).pack(side="left", padx=3)
         ttk.Button(toolbar, text="查看详情", command=self.details).pack(side="left", padx=3)
+        self.network_label = tk.StringVar()
+        self.update_network_label()
+        ttk.Button(toolbar, textvariable=self.network_label, command=self.network_settings).pack(side="right")
         table = ttk.Frame(panel)
         table.grid(row=3, column=0, columnspan=3, sticky="nsew")
         columns = ("文件名", "状态", "进度", "下载速度", "BT 节点")
@@ -143,6 +155,55 @@ class App:
     def render(self, row, progress="", speed="", activity="", peers=""):
         job = self.jobs[row]
         self.tree.item(row, values=(job.get("name", Path(job["target"]).name), activity if job["status"] == "下载中" and activity else job["status"], progress, speed, peers))
+
+    def update_network_label(self):
+        self.network_label.set("网络设置 · " + ("代理" if self.proxy else "直连"))
+
+    def network_settings(self):
+        window = tk.Toplevel(self.root)
+        window.title("网络设置")
+        window.transient(self.root)
+        window.grab_set()
+        panel = ttk.Frame(window, padding=16)
+        panel.pack(fill="both", expand=True)
+        enabled = tk.BooleanVar(value=bool(self.proxy))
+        address = tk.StringVar(value=self.proxy_address)
+        ttk.Radiobutton(panel, text="直连", variable=enabled, value=False).pack(anchor="w")
+        ttk.Radiobutton(panel, text="手动 HTTP 代理", variable=enabled, value=True).pack(anchor="w")
+        ttk.Entry(panel, textvariable=address, width=42).pack(fill="x", pady=6)
+        ttk.Label(panel, wraplength=360, justify="left", text=(
+            "填写代理软件的 HTTP 或混合端口，例如 http://127.0.0.1:7890。"
+            "代理适用于直链和 BT 的 HTTP(S) Tracker / Web Seed。"
+            "BT 节点和 DHT 走系统网络。已运行任务需暂停后继续。"
+        )).pack(anchor="w")
+
+        def save_network():
+            value = address.get().strip()
+            if enabled.get():
+                try:
+                    parsed = urlsplit(value)
+                    if (parsed.scheme != "http" or not parsed.hostname or not parsed.port
+                            or parsed.username is not None or parsed.password is not None
+                            or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+                            or any(ch.isspace() for ch in value)):
+                        raise ValueError
+                    value = "http://" + parsed.netloc
+                except ValueError:
+                    messagebox.showerror("代理地址无效", "请输入 http://主机:端口。", parent=window)
+                    return
+            try:
+                temporary = STATE / "network.tmp"
+                temporary.write_text(json.dumps({"address": value, "enabled": enabled.get()}), encoding="utf-8")
+                temporary.replace(STATE / "network.json")
+            except OSError as exc:
+                messagebox.showerror("无法保存设置", str(exc), parent=window)
+                return
+            self.proxy_address = value
+            self.proxy = value if enabled.get() else ""
+            self.update_network_label()
+            window.destroy()
+
+        ttk.Button(panel, text="保存", command=save_network).pack(anchor="e", pady=(10, 0))
 
     def choose_dir(self):
         selected = filedialog.askdirectory(initialdir=self.directory.get())
@@ -224,15 +285,15 @@ class App:
                 stop, meter = Event(), Meter()
                 self.running[row] = stop, meter
                 self.change(row, "下载中")
-                Thread(target=self.worker, args=(row, job.copy(), stop, meter), daemon=True).start()
+                Thread(target=self.worker, args=(row, job.copy(), stop, meter, self.proxy), daemon=True).start()
 
-    def worker(self, row, job, stop, meter):
+    def worker(self, row, job, stop, meter, proxy):
         try:
             if job.get("kind") == "torrent":
                 source = STATE / "torrents" / job["source"]
-                download_torrent(source, job["target"], stop, meter.report_torrent)
+                download_torrent(source, job["target"], stop, meter.report_torrent, proxy)
             else:
-                download(job["url"], job["target"], job["connections"], stop, meter.update)
+                download(job["url"], job["target"], job["connections"], stop, meter.update, proxy)
         except Paused:
             self.events.put((row, "暂停", ""))
         except Exception as exc:

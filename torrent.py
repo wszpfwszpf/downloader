@@ -29,7 +29,7 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def download_torrent(source, target, stop, report):
+def download_torrent(source, target, stop, report, proxy=""):
     if stop.is_set():
         raise Paused()
     target = Path(target)
@@ -60,9 +60,12 @@ def download_torrent(source, target, stop, report):
         "--enable-dht6=false", "--seed-time=0", "--continue=true",
         "--check-integrity=true", "--allow-overwrite=false", "--auto-file-renaming=false",
         "--max-download-limit=0", "--file-allocation=none", "--auto-save-interval=1",
+        f"--http-proxy={proxy}", f"--https-proxy={proxy}", "--no-proxy=",
         "--bt-stop-timeout=0", f"--dir={target}", f"--torrent-file={source}",
     ]
-    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    env = {key: value for key, value in os.environ.items()
+           if not key.lower().endswith("_proxy")}
+    process = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     connected = False
